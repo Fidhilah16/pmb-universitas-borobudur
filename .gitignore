@@ -1,0 +1,29 @@
+
+# Konfigurasi database lokal
+/config/database.php
+.env
+.env.*
+
+# File hasil upload pengguna
+/uploads/
+/storage/uploads/
+
+# File sementara dan log
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Backup database dan arsip
+*.zip
+*.rar
+*.7z
+*.sql
+*.sql.gz
+
+# Editor
+.vscode/
+.idea/
+
+# File pemeriksaan lokal
+/cek-upload.php
