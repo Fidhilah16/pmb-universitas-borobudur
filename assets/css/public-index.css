@@ -1,0 +1,46 @@
+/* =========================================================
+   PMB Universitas Borobudur - Public Index Stylesheet
+   ========================================================= */
+
+.hero-gradient-overlay {
+    background: linear-gradient(
+        135deg,
+        rgba(23, 37, 84, 0.94) 0%,
+        rgba(30, 58, 138, 0.88) 58%,
+        rgba(29, 78, 216, 0.85) 100%
+    );
+}
+
+.hero-slide {
+    animation: fadeSlideIn 0.45s ease-out;
+}
+
+@keyframes fadeSlideIn {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.step-card {
+    transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.step-card:hover {
+    transform: translateY(-4px);
+    border-color: rgba(37, 99, 235, 0.4);
+    box-shadow: 0 10px 25px -5px rgba(30, 58, 138, 0.08);
+}
+
+#faculty-filter-tabs::-webkit-scrollbar {
+    height: 4px;
+}
+
+#faculty-filter-tabs::-webkit-scrollbar-thumb {
+    background-color: #CBD5E1;
+    border-radius: 9999px;
+}

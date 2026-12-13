@@ -1,0 +1,15 @@
+# Kredensial & Konfigurasi Lokal
+config/config.php
+.env
+
+# Folder unggahan foto & dokumen pendaftar
+uploads/photos/*
+uploads/documents/*
+!uploads/photos/.gitkeep
+!uploads/documents/.gitkeep
+
+# File sistem & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
