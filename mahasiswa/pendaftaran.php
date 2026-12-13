@@ -1,4 +1,5 @@
 <?php
+<<<<<<< HEAD
 declare(strict_types=1);
 
 // Lokasi file: mahasiswa/pendaftaran.php
@@ -169,11 +170,353 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 error_log('[PMB-UNBOR mahasiswa/pendaftaran.php] ' . $e->getMessage());
                 $errorMsg = 'Terjadi kesalahan saat menyimpan pilihan program studi: ' . $e->getMessage();
+=======
+require_once __DIR__ . '/../config/auth.php';
+require_once __DIR__ . '/../config/database.php';
+
+auth_require_login();
+
+$userId = (int) $_SESSION['user']['id'];
+$errors = [];
+$success = '';
+
+function reg_e($value): string {
+    return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8');
+}
+
+if (empty($_SESSION['registration_csrf'])) {
+    $_SESSION['registration_csrf'] = bin2hex(random_bytes(32));
+}
+
+// Ambil profil pendaftar
+$stmt = $pdo->prepare("
+    SELECT a.*, u.full_name AS account_name
+    FROM applicants a
+    JOIN users u ON u.id = a.user_id
+    WHERE a.user_id = :user_id
+    LIMIT 1
+");
+$stmt->execute(['user_id' => $userId]);
+$applicant = $stmt->fetch(PDO::FETCH_ASSOC);
+
+if (!$applicant) {
+    exit('Profil pendaftar tidak ditemukan.');
+}
+
+$applicantId = (int) $applicant['id'];
+
+// Periksa kelengkapan biodata minimum
+$requiredFields = [
+    'full_name' => 'Nama lengkap',
+    'nik' => 'NIK',
+    'birth_place' => 'Tempat lahir',
+    'birth_date' => 'Tanggal lahir',
+    'gender' => 'Jenis kelamin',
+    'phone' => 'Nomor telepon',
+    'province' => 'Provinsi',
+    'city' => 'Kota/Kabupaten',
+    'address' => 'Alamat lengkap'
+];
+
+$missingFields = [];
+
+foreach ($requiredFields as $field => $label) {
+    if (empty($applicant[$field])) {
+        $missingFields[] = $label;
+    }
+}
+
+// Ambil periode yang sedang dibuka
+$stmt = $pdo->prepare("
+    SELECT *
+    FROM admission_periods
+    WHERE status = 'open'
+      AND registration_start <= CURDATE()
+      AND registration_end >= CURDATE()
+    ORDER BY registration_start ASC
+");
+$stmt->execute();
+$periods = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Ambil jalur aktif
+$stmt = $pdo->query("
+    SELECT id, path_name, description
+    FROM registration_paths
+    WHERE is_active = 1
+    ORDER BY id ASC
+");
+$paths = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Ambil program studi yang dibuka pada setiap periode
+$programsByPeriod = [];
+
+if ($periods) {
+    $periodIds = array_map('intval', array_column($periods, 'id'));
+    $placeholders = implode(',', array_fill(0, count($periodIds), '?'));
+
+    $sql = "
+        SELECT
+            pp.admission_period_id,
+            pp.quota,
+            pp.registration_fee,
+            sp.id AS study_program_id,
+            sp.program_name,
+            sp.accreditation,
+            f.faculty_name,
+            el.level_name
+        FROM period_programs pp
+        JOIN study_programs sp ON sp.id = pp.study_program_id
+        JOIN faculties f ON f.id = sp.faculty_id
+        JOIN education_levels el ON el.id = sp.education_level_id
+        WHERE pp.admission_period_id IN ($placeholders)
+          AND pp.is_open = 1
+          AND sp.is_active = 1
+        ORDER BY f.faculty_name, sp.program_name
+    ";
+
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($periodIds);
+
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $program) {
+        $programsByPeriod[$program['admission_period_id']][] = $program;
+    }
+}
+
+// Ambil pengajuan milik pendaftar
+$stmt = $pdo->prepare("
+    SELECT
+        ap.*,
+        p.period_name,
+        p.academic_year,
+        p.semester,
+        rp.path_name
+    FROM applications ap
+    JOIN admission_periods p ON p.id = ap.admission_period_id
+    JOIN registration_paths rp ON rp.id = ap.registration_path_id
+    WHERE ap.applicant_id = :applicant_id
+    ORDER BY ap.created_at DESC
+");
+$stmt->execute(['applicant_id' => $applicantId]);
+$applications = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Ambil pilihan program setiap pengajuan
+$applicationChoices = [];
+
+if ($applications) {
+    $appIds = array_map('intval', array_column($applications, 'id'));
+    $marks = implode(',', array_fill(0, count($appIds), '?'));
+
+    $stmt = $pdo->prepare("
+        SELECT
+            ac.application_id,
+            ac.choice_priority,
+            sp.program_name,
+            f.faculty_name
+        FROM application_choices ac
+        JOIN study_programs sp ON sp.id = ac.study_program_id
+        JOIN faculties f ON f.id = sp.faculty_id
+        WHERE ac.application_id IN ($marks)
+        ORDER BY ac.choice_priority ASC
+    ");
+    $stmt->execute($appIds);
+
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $choice) {
+        $applicationChoices[$choice['application_id']][] = $choice;
+    }
+}
+
+// Proses pengajuan baru
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (
+        !isset($_POST['csrf_token'], $_SESSION['registration_csrf']) ||
+        !hash_equals($_SESSION['registration_csrf'], $_POST['csrf_token'])
+    ) {
+        $errors[] = 'Sesi formulir tidak valid. Muat ulang halaman.';
+    } elseif ($missingFields) {
+        $errors[] = 'Lengkapi biodata terlebih dahulu sebelum mendaftar.';
+    } else {
+        $periodId = (int) ($_POST['admission_period_id'] ?? 0);
+        $pathId = (int) ($_POST['registration_path_id'] ?? 0);
+        $choice1 = (int) ($_POST['choice_1'] ?? 0);
+        $choice2 = (int) ($_POST['choice_2'] ?? 0);
+
+        if (!$periodId || !$pathId || !$choice1) {
+            $errors[] = 'Periode, jalur, dan pilihan program studi pertama wajib dipilih.';
+        }
+
+        if ($choice2 && $choice1 === $choice2) {
+            $errors[] = 'Pilihan program studi pertama dan kedua tidak boleh sama.';
+        }
+
+        // Pastikan periode masih benar-benar terbuka
+        $stmt = $pdo->prepare("
+            SELECT id
+            FROM admission_periods
+            WHERE id = :id
+              AND status = 'open'
+              AND registration_start <= CURDATE()
+              AND registration_end >= CURDATE()
+            LIMIT 1
+        ");
+        $stmt->execute(['id' => $periodId]);
+        $validPeriod = $stmt->fetchColumn();
+
+        if (!$validPeriod) {
+            $errors[] = 'Periode pendaftaran tidak tersedia atau sudah ditutup.';
+        }
+
+        // Pastikan jalur masih aktif
+        $stmt = $pdo->prepare("
+            SELECT id FROM registration_paths
+            WHERE id = :id AND is_active = 1
+            LIMIT 1
+        ");
+        $stmt->execute(['id' => $pathId]);
+
+        if (!$stmt->fetchColumn()) {
+            $errors[] = 'Jalur pendaftaran tidak valid.';
+        }
+
+        // Pastikan program studi tersedia di periode tersebut
+        $selectedChoices = array_filter([$choice1, $choice2]);
+
+        if ($selectedChoices) {
+            $marks = implode(',', array_fill(0, count($selectedChoices), '?'));
+
+            $sql = "
+                SELECT study_program_id
+                FROM period_programs
+                WHERE admission_period_id = ?
+                  AND is_open = 1
+                  AND study_program_id IN ($marks)
+            ";
+
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute(array_merge([$periodId], $selectedChoices));
+
+            $validPrograms = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+
+            if (count($validPrograms) !== count($selectedChoices)) {
+                $errors[] = 'Salah satu program studi tidak tersedia pada periode ini.';
+            }
+        }
+
+        // Cegah pendaftaran ganda pada periode yang sama
+        $stmt = $pdo->prepare("
+            SELECT id FROM applications
+            WHERE applicant_id = :applicant_id
+              AND admission_period_id = :period_id
+            LIMIT 1
+        ");
+        $stmt->execute([
+            'applicant_id' => $applicantId,
+            'period_id' => $periodId
+        ]);
+
+        if ($stmt->fetchColumn()) {
+            $errors[] = 'Kamu sudah memiliki pengajuan pada periode tersebut.';
+        }
+
+        if (!$errors) {
+            try {
+                $pdo->beginTransaction();
+
+                // Nomor pengajuan unik
+                $registrationNumber = 'PMB'
+                    . date('Y')
+                    . str_pad((string)$applicantId, 5, '0', STR_PAD_LEFT)
+                    . strtoupper(bin2hex(random_bytes(2)));
+
+                $stmt = $pdo->prepare("
+                    INSERT INTO applications (
+                        applicant_id,
+                        admission_period_id,
+                        registration_path_id,
+                        registration_number,
+                        status
+                    ) VALUES (
+                        :applicant_id,
+                        :period_id,
+                        :path_id,
+                        :registration_number,
+                        'draft'
+                    )
+                ");
+
+                $stmt->execute([
+                    'applicant_id' => $applicantId,
+                    'period_id' => $periodId,
+                    'path_id' => $pathId,
+                    'registration_number' => $registrationNumber
+                ]);
+
+                $applicationId = (int) $pdo->lastInsertId();
+
+                // Simpan pilihan program studi
+                $stmtChoice = $pdo->prepare("
+                    INSERT INTO application_choices
+                    (application_id, study_program_id, choice_priority)
+                    VALUES (:application_id, :program_id, :priority)
+                ");
+
+                $stmtChoice->execute([
+                    'application_id' => $applicationId,
+                    'program_id' => $choice1,
+                    'priority' => 1
+                ]);
+
+                if ($choice2) {
+                    $stmtChoice->execute([
+                        'application_id' => $applicationId,
+                        'program_id' => $choice2,
+                        'priority' => 2
+                    ]);
+                }
+
+                // Simpan nomor yang sama pada profil pendaftar
+                $stmt = $pdo->prepare("
+                    UPDATE applicants
+                    SET registration_number = :number
+                    WHERE id = :id
+                      AND registration_number IS NULL
+                ");
+                $stmt->execute([
+                    'number' => $registrationNumber,
+                    'id' => $applicantId
+                ]);
+
+                // Catat status awal
+                $stmt = $pdo->prepare("
+                    INSERT INTO application_status_history
+                    (application_id, changed_by, old_status, new_status, notes)
+                    VALUES (:application_id, :user_id, NULL, 'draft', 'Pengajuan pendaftaran dibuat oleh calon mahasiswa.')
+                ");
+                $stmt->execute([
+                    'application_id' => $applicationId,
+                    'user_id' => $userId
+                ]);
+
+                $pdo->commit();
+
+                $_SESSION['registration_csrf'] = bin2hex(random_bytes(32));
+
+                header('Location: pendaftaran.php?created=1');
+                exit;
+
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+
+                error_log('Registration create error: ' . $e->getMessage());
+                $errors[] = 'Pengajuan belum berhasil dibuat. Silakan coba kembali.';
+>>>>>>> 1dca0910e9913e76f29629df5a4407ef4093902d
             }
         }
     }
 }
 
+<<<<<<< HEAD
 $openPeriods      = [];
 $activePaths      = [];
 $studyPrograms    = [];
@@ -497,3 +840,740 @@ require_once dirname(__DIR__) . '/includes/sidebar_mahasiswa.php';
 </script>
 
 <?php require_once dirname(__DIR__) . '/includes/footer_admin.php'; ?>
+=======
+if (isset($_GET['created'])) {
+    $success = 'Pengajuan pendaftaran berhasil dibuat sebagai draft.';
+    
+    // Muat ulang daftar pengajuan setelah berhasil
+    $stmt = $pdo->prepare("
+        SELECT ap.*, p.period_name, p.academic_year, p.semester, rp.path_name
+        FROM applications ap
+        JOIN admission_periods p ON p.id = ap.admission_period_id
+        JOIN registration_paths rp ON rp.id = ap.registration_path_id
+        WHERE ap.applicant_id = :id
+        ORDER BY ap.created_at DESC
+    ");
+    $stmt->execute(['id' => $applicantId]);
+    $applications = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $applicationChoices = [];
+    if ($applications) {
+        $ids = array_map('intval', array_column($applications, 'id'));
+        $marks = implode(',', array_fill(0, count($ids), '?'));
+
+        $stmt = $pdo->prepare("
+            SELECT ac.application_id, ac.choice_priority, sp.program_name, f.faculty_name
+            FROM application_choices ac
+            JOIN study_programs sp ON sp.id = ac.study_program_id
+            JOIN faculties f ON f.id = sp.faculty_id
+            WHERE ac.application_id IN ($marks)
+            ORDER BY ac.choice_priority
+        ");
+        $stmt->execute($ids);
+
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $choice) {
+            $applicationChoices[$choice['application_id']][] = $choice;
+        }
+    }
+}
+
+$currentUser = ['full_name' => $applicant['full_name']];
+$pageTitle = 'Pendaftaran PMB';
+$activeMenu = 'pendaftaran';
+
+include __DIR__ . '/../components/mahasiswa-layout-start.php';
+?>
+
+<style>
+.reg-wrap {
+    max-width: 1050px;
+    margin: auto
+}
+
+.reg-intro {
+    margin-bottom: 24px
+}
+
+.reg-intro h1 {
+    margin: 0 0 7px;
+    color: #1e293b;
+    font-size: 24px;
+    font-weight: 800
+}
+
+.reg-intro p {
+    margin: 0;
+    color: #718096;
+    font-size: 13px;
+    line-height: 1.7
+}
+
+.reg-alert {
+    padding: 14px 16px;
+    border-radius: 9px;
+    margin-bottom: 18px;
+    font-size: 12px;
+    line-height: 1.7
+}
+
+.reg-alert.success {
+    background: #ecfdf5;
+    color: #047857
+}
+
+.reg-alert.error {
+    background: #fef2f2;
+    color: #b91c1c
+}
+
+.reg-alert.info {
+    background: #eff6ff;
+    color: #1e40af
+}
+
+.reg-card {
+    padding: 23px;
+    margin-bottom: 20px;
+    border: 1px solid #e5eaf0;
+    border-radius: 14px;
+    background: #fff
+}
+
+.reg-card h2 {
+    margin: 0 0 7px;
+    color: #1e293b;
+    font-size: 15px;
+    font-weight: 800
+}
+
+.reg-card>p {
+    margin: 0 0 18px;
+    color: #718096;
+    font-size: 12px;
+    line-height: 1.7
+}
+
+.reg-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px
+}
+
+.reg-field {
+    display: flex;
+    flex-direction: column;
+    gap: 7px
+}
+
+.reg-field.full {
+    grid-column: 1/-1
+}
+
+.reg-field label {
+    color: #475569;
+    font-size: 12px;
+    font-weight: 700
+}
+
+.reg-field select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 12px;
+    border: 1px solid #dce3eb;
+    border-radius: 8px;
+    background: #fff;
+    color: #1e293b;
+    font-size: 12px
+}
+
+.reg-field select:focus {
+    outline: none;
+    border-color: #b58a36;
+    box-shadow: 0 0 0 3px rgba(181, 138, 54, .12)
+}
+
+.reg-hint {
+    color: #94a3b8;
+    font-size: 10px;
+    line-height: 1.6
+}
+
+.reg-submit {
+    border: 0;
+    border-radius: 8px;
+    padding: 12px 20px;
+    background: #b58a36;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer
+}
+
+.reg-submit:hover {
+    background: #98712b
+}
+
+.reg-existing {
+    padding: 18px 0;
+    border-top: 1px solid #edf0f4
+}
+
+.reg-existing:first-of-type {
+    border-top: 0
+}
+
+.reg-existing-top {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    align-items: center
+}
+
+.reg-existing strong {
+    color: #1e293b;
+    font-size: 13px
+}
+
+.reg-number {
+    color: #b58a36;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .5px
+}
+
+.reg-meta {
+    margin-top: 8px;
+    color: #64748b;
+    font-size: 11px;
+    line-height: 1.8
+}
+
+.reg-status {
+    display: inline-block;
+    padding: 5px 9px;
+    border-radius: 20px;
+    background: #fef3c7;
+    color: #92400e;
+    font-size: 10px;
+    font-weight: 800
+}
+
+.reg-empty {
+    text-align: center;
+    padding: 35px 20px
+}
+
+.reg-empty i {
+    margin-bottom: 15px;
+    color: #b58a36;
+    font-size: 30px
+}
+
+.reg-empty h3 {
+    margin: 0 0 8px;
+    color: #1e293b;
+    font-size: 16px
+}
+
+.reg-empty p {
+    max-width: 560px;
+    margin: 0 auto;
+    color: #718096;
+    font-size: 12px;
+    line-height: 1.8
+}
+
+.reg-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 20px
+}
+
+@media(max-width:600px) {
+    .reg-grid {
+        grid-template-columns: 1fr
+    }
+
+    .reg-field.full {
+        grid-column: auto
+    }
+
+    .reg-card {
+        padding: 18px
+    }
+
+    .reg-existing-top {
+        align-items: flex-start;
+        flex-direction: column
+    }
+}
+
+
+/* Biodata completion card */
+.profile-completion {
+    background: #fff;
+    border: 1px solid #e8e4d9;
+    border-radius: 15px;
+    padding: 22px 24px;
+    margin-bottom: 22px;
+    box-shadow: 0 3px 12px rgba(30, 41, 59, .025);
+}
+
+.completion-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 19px;
+}
+
+.completion-heading {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+}
+
+.completion-icon {
+    width: 44px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: #fff5dc;
+    color: #b58a36;
+    border-radius: 12px;
+    font-size: 19px;
+}
+
+.completion-heading h3 {
+    margin: 0 0 5px;
+    font-size: 14px;
+    font-weight: 800;
+    color: #1e293b;
+}
+
+.completion-heading p {
+    margin: 0;
+    color: #94a3b8;
+    font-size: 11px;
+}
+
+.completion-status {
+    padding: 6px 10px;
+    border-radius: 20px;
+    background: #fff7e6;
+    color: #a77922;
+    font-size: 10px;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.completion-progress-info {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 9px;
+    color: #64748b;
+    font-size: 11px;
+}
+
+.completion-progress-info strong {
+    color: #a77922;
+    font-size: 12px;
+}
+
+.completion-track {
+    width: 100%;
+    height: 7px;
+    overflow: hidden;
+    border-radius: 20px;
+    background: #f1f3f5;
+    margin-bottom: 17px;
+}
+
+.completion-fill {
+    height: 100%;
+    border-radius: 20px;
+    background: #c49a43;
+    transition: width .3s ease;
+}
+
+.completion-description {
+    margin: 0 0 13px;
+    color: #718096;
+    font-size: 11px;
+    line-height: 1.7;
+}
+
+.completion-label {
+    display: block;
+    margin-bottom: 9px;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 800;
+}
+
+.completion-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-bottom: 19px;
+}
+
+.completion-tag {
+    padding: 6px 10px;
+    border: 1px solid #eee7d8;
+    border-radius: 7px;
+    background: #fdfbf7;
+    color: #8b713f;
+    font-size: 10px;
+}
+
+.completion-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 15px;
+    border-radius: 8px;
+    background: #1b3047;
+    color: #fff;
+    text-decoration: none;
+    font-size: 11px;
+    font-weight: 700;
+    transition: background .2s;
+}
+
+.completion-action:hover {
+    background: #294765;
+    color: #fff;
+}
+
+.completion-note {
+    margin: 13px 0 0;
+    color: #a0aaba;
+    font-size: 10px;
+}
+
+@media(max-width:600px) {
+    .profile-completion {
+        padding: 17px;
+    }
+
+    .completion-header {
+        align-items: flex-start;
+    }
+
+    .completion-status {
+        font-size: 9px;
+    }
+}
+</style>
+
+<div class="reg-wrap">
+
+    <div class="reg-intro">
+        <h1>Pendaftaran Mahasiswa Baru</h1>
+        <p>Pilih periode, jalur, dan program studi yang tersedia untuk memulai pengajuan pendaftaran.</p>
+    </div>
+
+    <?php if ($success): ?>
+    <div class="reg-alert success">
+        <i class="fa-solid fa-circle-check"></i>
+        <?= reg_e($success) ?>
+    </div>
+    <?php endif; ?>
+
+    <?php if ($errors): ?>
+    <div class="reg-alert error">
+        <strong>Periksa kembali:</strong>
+        <ul><?php foreach ($errors as $error): ?><li><?= reg_e($error) ?></li><?php endforeach; ?></ul>
+        <?php if ($missingFields): ?>
+        <a href="biodata.php" style="color:inherit;font-weight:800">Lengkapi biodata sekarang</a>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+
+
+    <?php if ($missingFields): ?>
+
+    <?php
+    $totalFields = count($requiredFields);
+    $completedFields = $totalFields - count($missingFields);
+    $completionPercentage = $totalFields > 0
+        ? (int) round(($completedFields / $totalFields) * 100)
+        : 0;
+    ?>
+
+    <section class="profile-completion">
+
+        <div class="completion-header">
+            <div class="completion-heading">
+                <div class="completion-icon">
+                    <i class="fa-regular fa-id-card"></i>
+                </div>
+                <div>
+                    <h3>Lengkapi Biodata Anda</h3>
+                    <p>Satu langkah lagi menuju pendaftaran</p>
+                </div>
+            </div>
+
+            <span class="completion-status">
+                Belum lengkap
+            </span>
+        </div>
+
+        <div class="completion-progress-info">
+            <span>Kelengkapan biodata</span>
+            <strong><?= $completionPercentage ?>%</strong>
+        </div>
+
+        <div class="completion-track">
+            <div class="completion-fill" style="width: <?= $completionPercentage ?>%"></div>
+        </div>
+
+        <p class="completion-description">
+            Lengkapi informasi berikut agar kamu dapat melanjutkan
+            proses penerimaan mahasiswa baru.
+        </p>
+
+        <span class="completion-label">
+            Informasi yang perlu dilengkapi
+        </span>
+
+        <div class="completion-tags">
+            <?php foreach ($missingFields as $field): ?>
+            <span class="completion-tag">
+                <?= reg_e($field) ?>
+            </span>
+            <?php endforeach; ?>
+        </div>
+
+        <a href="biodata.php" class="completion-action">
+            Lengkapi Biodata
+            <i class="fa-solid fa-arrow-right"></i>
+        </a>
+
+        <p class="completion-note">
+            <i class="fa-solid fa-shield-halved"></i>
+            Informasi ini digunakan untuk proses administrasi PMB.
+        </p>
+
+    </section>
+
+    <?php endif; ?>
+
+
+    <?php if ($applications): ?>
+    <section class="reg-card">
+        <h2>Pengajuan Pendaftaran Saya</h2>
+        <p>Berikut pengajuan pendaftaran yang sudah tercatat pada akunmu.</p>
+
+        <?php foreach ($applications as $application): ?>
+        <div class="reg-existing">
+            <div class="reg-existing-top">
+                <div>
+                    <strong><?= reg_e($application['period_name']) ?></strong>
+                    <div class="reg-number"><?= reg_e($application['registration_number']) ?></div>
+                </div>
+                <span class="reg-status"><?= reg_e(ucwords(str_replace('_', ' ', $application['status']))) ?></span>
+            </div>
+
+            <div class="reg-meta">
+                Tahun akademik: <?= reg_e($application['academic_year']) ?> ·
+                Semester <?= reg_e($application['semester']) ?><br>
+                Jalur: <?= reg_e($application['path_name']) ?><br>
+
+                <?php foreach ($applicationChoices[$application['id']] ?? [] as $choice): ?>
+                Pilihan <?= (int)$choice['choice_priority'] ?>:
+                <?= reg_e($choice['program_name']) ?>
+                (<?= reg_e($choice['faculty_name']) ?>)<br>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <?php endforeach; ?>
+    </section>
+    <?php endif; ?>
+
+    <?php if (!$periods): ?>
+    <section class="reg-card reg-empty">
+        <i class="fa-regular fa-calendar-xmark"></i>
+        <h3>Periode pendaftaran belum tersedia</h3>
+        <p>
+            Saat ini belum ada periode PMB yang dibuka.
+            Silakan periksa kembali secara berkala atau hubungi
+            panitia PMB Universitas Borobudur untuk informasi lebih lanjut.
+        </p>
+    </section>
+
+    <?php elseif (!$paths): ?>
+    <section class="reg-card reg-empty">
+        <i class="fa-solid fa-route"></i>
+        <h3>Jalur pendaftaran belum tersedia</h3>
+        <p>Belum ada jalur pendaftaran yang diaktifkan oleh administrator.</p>
+    </section>
+
+    <?php else: ?>
+
+    <?php
+        $availableProgramCount = 0;
+        foreach ($programsByPeriod as $items) {
+            $availableProgramCount += count($items);
+        }
+        ?>
+
+    <?php if ($availableProgramCount === 0): ?>
+    <section class="reg-card reg-empty">
+        <i class="fa-solid fa-graduation-cap"></i>
+        <h3>Program studi belum dibuka</h3>
+        <p>
+            Periode PMB tersedia, tetapi belum ada program studi
+            yang dihubungkan ke periode tersebut.
+            Silakan hubungi administrator PMB.
+        </p>
+    </section>
+    <?php elseif (!$missingFields): ?>
+
+    <form method="POST" action="pendaftaran.php" class="reg-card">
+        <h2>Formulir Pengajuan</h2>
+        <p>Pastikan pilihan periode, jalur, dan program studi sudah sesuai.</p>
+
+        <input type="hidden" name="csrf_token" value="<?= reg_e($_SESSION['registration_csrf']) ?>">
+
+        <div class="reg-grid">
+
+            <div class="reg-field full">
+                <label for="period">Periode PMB *</label>
+                <select name="admission_period_id" id="period" required>
+                    <option value="">Pilih periode pendaftaran</option>
+                    <?php foreach ($periods as $period): ?>
+                    <option value="<?= (int)$period['id'] ?>">
+                        <?= reg_e($period['period_name']) ?>
+                        — <?= reg_e($period['academic_year']) ?>
+                        (<?= reg_e($period['semester']) ?>)
+                    </option>
+                    <?php endforeach; ?>
+                </select>
+                <span class="reg-hint">Tanggal pendaftaran mengikuti periode yang ditetapkan universitas.</span>
+            </div>
+
+            <div class="reg-field full">
+                <label for="path">Jalur Pendaftaran *</label>
+                <select name="registration_path_id" id="path" required>
+                    <option value="">Pilih jalur pendaftaran</option>
+                    <?php foreach ($paths as $path): ?>
+                    <option value="<?= (int)$path['id'] ?>" title="<?= reg_e($path['description']) ?>">
+                        <?= reg_e($path['path_name']) ?>
+                    </option>
+                    <?php endforeach; ?>
+                </select>
+                <span class="reg-hint">Pilih jalur yang sesuai dengan latar belakang pendidikanmu.</span>
+            </div>
+
+            <div class="reg-field">
+                <label for="choice1">Pilihan Program Studi 1 *</label>
+                <select name="choice_1" id="choice1" required>
+                    <option value="">Pilih program studi</option>
+                    <?php foreach ($periods as $period): ?>
+                    <?php foreach ($programsByPeriod[$period['id']] ?? [] as $program): ?>
+                    <option value="<?= (int)$program['study_program_id'] ?>" data-period="<?= (int)$period['id'] ?>"
+                        hidden>
+                        <?= reg_e($program['program_name']) ?>
+                        — <?= reg_e($program['faculty_name']) ?>
+                        (<?= reg_e($program['level_name']) ?>)
+                    </option>
+                    <?php endforeach; ?>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+            <div class="reg-field">
+                <label for="choice2">Pilihan Program Studi 2</label>
+                <select name="choice_2" id="choice2">
+                    <option value="">Tidak memilih pilihan kedua</option>
+                    <?php foreach ($periods as $period): ?>
+                    <?php foreach ($programsByPeriod[$period['id']] ?? [] as $program): ?>
+                    <option value="<?= (int)$program['study_program_id'] ?>" data-period="<?= (int)$period['id'] ?>"
+                        hidden>
+                        <?= reg_e($program['program_name']) ?>
+                        — <?= reg_e($program['faculty_name']) ?>
+                        (<?= reg_e($program['level_name']) ?>)
+                    </option>
+                    <?php endforeach; ?>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+        </div>
+
+        <div class="reg-alert info" style="margin-top:20px;margin-bottom:0">
+            <i class="fa-solid fa-circle-info"></i>
+            Pengajuan yang dibuat akan berstatus <strong>Draft</strong>.
+            Proses pengiriman final dilakukan setelah tahapan dokumen dan persyaratan selesai.
+        </div>
+
+        <div class="reg-actions">
+            <button type="submit" class="reg-submit">
+                <i class="fa-solid fa-file-circle-plus"></i>
+                Buat Pengajuan
+            </button>
+        </div>
+    </form>
+
+    <?php endif; ?>
+    <?php endif; ?>
+
+</div>
+
+<script>
+(function() {
+    const periodSelect = document.getElementById('period');
+    const choice1 = document.getElementById('choice1');
+    const choice2 = document.getElementById('choice2');
+
+    if (!periodSelect || !choice1 || !choice2) return;
+
+    function filterPrograms() {
+        const periodId = periodSelect.value;
+
+        [choice1, choice2].forEach(function(select) {
+            Array.from(select.options).forEach(function(option, index) {
+                if (index === 0) return;
+
+                const visible = periodId !== '' && option.dataset.period === periodId;
+                option.hidden = !visible;
+                option.disabled = !visible;
+
+                if (!visible && option.selected) {
+                    select.value = '';
+                }
+            });
+        });
+    }
+
+    periodSelect.addEventListener('change', filterPrograms);
+
+    choice1.addEventListener('change', function() {
+        Array.from(choice2.options).forEach(function(option) {
+            if (!option.value) return;
+            option.disabled = option.hidden || option.value === choice1.value;
+        });
+
+        if (choice2.value === choice1.value) {
+            choice2.value = '';
+        }
+    });
+
+    choice2.addEventListener('change', function() {
+        if (choice2.value && choice2.value === choice1.value) {
+            alert('Pilihan program studi kedua harus berbeda.');
+            choice2.value = '';
+        }
+    });
+
+    filterPrograms();
+})();
+</script>
+
+<?php include __DIR__ . '/../components/mahasiswa-layout-end.php'; ?>
+>>>>>>> 1dca0910e9913e76f29629df5a4407ef4093902d
